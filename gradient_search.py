@@ -20,13 +20,15 @@ class GradientBoostingSearch(RegressorMixin):
       random_state: int | None  = None,
       **kwargs: dict[str, Any]
     ):
-        self.estimator = estimator
-        self.initial_params: dict[str, Any] = initial_params
-        self.step_size = step_size
-        self.n_iter = n_iter
-        self.epsilon = epsilon
-        self.cv = cv
-        self.random_state = random_state
+      self.estimator = estimator
+      self.initial_params: dict[str, Any] = initial_params
+      self.step_size = step_size
+      self.n_iter = n_iter
+      self.epsilon = epsilon
+      self.cv = cv
+      self.random_state = random_state
+      self.min_params = kwargs.get("min_params", {key: 1e-5 for key in initial_params.keys()})
+      self.scoring = kwargs.get("scoring", 'neg_mean_squared_error')
 
     def fit(self, X: MatrixLike, y: Sequence[Any]):
         current_params = self.initial_params.copy()
@@ -43,7 +45,7 @@ class GradientBoostingSearch(RegressorMixin):
 
             # Evaluate baseline loss via cross-validation
             est = clone(self.estimator).set_params(**current_params)
-            cv_scores = cross_val_score(est, X, y, cv=cv, scoring='neg_mean_squared_error')
+            cv_scores = cross_val_score(est, X, y, cv=cv, scoring=self.scoring)
             base_loss = -np.mean(cv_scores)
             self.loss_history_.append(base_loss)
 
@@ -56,19 +58,20 @@ class GradientBoostingSearch(RegressorMixin):
                 params_plus = current_params.copy()
                 params_plus[param_name] = param_val + self.epsilon
                 est_plus = clone(self.estimator).set_params(**params_plus)
-                loss_plus = -np.mean(cross_val_score(est_plus, X, y, cv=cv, scoring='neg_mean_squared_error'))
+                loss_plus = -np.mean(cross_val_score(est_plus, X, y, cv=cv, scoring=self.scoring))
 
                 params_minus = current_params.copy()
                 params_minus[param_name] = max(1e-12, param_val - self.epsilon)
                 est_minus = clone(self.estimator).set_params(**params_minus)
-                loss_minus = -np.mean(cross_val_score(est_minus, X, y, cv=cv, scoring='neg_mean_squared_error'))
+                loss_minus = -np.mean(cross_val_score(est_minus, X, y, cv=cv, scoring=self.scoring))
 
                 hypergradients[param_name] = self.hypergradient(loss_plus, loss_minus)
 
             # Update hyperparameters using self.step_size
             for param_name in current_params:
                 current_params[param_name] -= self.step_size * hypergradients[param_name]
-                current_params[param_name] = max(1e-5, current_params[param_name])
+                
+                current_params[param_name] = max(self.min_params[param_name], current_params[param_name])
                 self.param_history_[param_name].append(current_params[param_name])
 
         self.best_params_ = best_params
@@ -124,7 +127,7 @@ class MomentumGradientBoostingSearch(GradientBoostingSearch):
 
     def _eval_loss(params: dict[str, Any]) -> float:
       est = clone(self.estimator).set_params(**params)
-      scores = cross_val_score(est, X, y, cv=cv, scoring="neg_mean_squared_error")
+      scores = cross_val_score(est, X, y, cv=cv, scoring=self.scoring)
       return float(-np.mean(scores))
 
     best_loss = np.inf
@@ -156,7 +159,7 @@ class MomentumGradientBoostingSearch(GradientBoostingSearch):
             self.momentum * velocity[param_name] + hypergradients[param_name]
         )
         current_params[param_name] -= self.step_size * velocity[param_name]
-        current_params[param_name] = max(1e-5, current_params[param_name])
+        current_params[param_name] = max(self.min_params[param_name], current_params[param_name])
 
         self.velocity_history_[param_name].append(velocity[param_name])
         self.param_history_[param_name].append(current_params[param_name])
@@ -218,7 +221,7 @@ class AdamGradientBoostingSearch(GradientBoostingSearch):
       est = clone(self.estimator).set_params(**params)
       if "random_state" in est.get_params():
         est.set_params(random_state=est_seed)
-      scores = cross_val_score(est, X, y, cv=cv, scoring="neg_mean_squared_error")
+      scores = cross_val_score(est, X, y, cv=cv, scoring=self.scoring)
       return float(-np.mean(scores))
 
     best_loss = np.inf
@@ -260,7 +263,7 @@ class AdamGradientBoostingSearch(GradientBoostingSearch):
 
         update = self.step_size * m_hat / (np.sqrt(v_hat) + self.adam_eps)
         current_params[param_name] = max(
-            1e-5, current_params[param_name] - update
+            self.min_params[param_name], current_params[param_name] - update
         )
         self.param_history_[param_name].append(current_params[param_name])
 
